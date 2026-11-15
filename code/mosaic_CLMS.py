@@ -1,170 +1,74 @@
-import os 
-import sys
-import pyprojroot
-import argparse
-import multiprocessing
+"""Mosaic the CLMS HRL crop-type tiles for one year into a single EPSG:3035 COG clipped to Europe."""
+import os
 import re
+import sys
+import argparse
 
-base_dir = pyprojroot.find_root(pyprojroot.has_dir(".git"))
+from osgeo import gdal
+from rasterio.warp import transform_bounds
 
-# load utils
-utils_path = os.path.join(base_dir, 'utils')
-sys.path.append(utils_path)
-
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'utils'))
 import loadpaths
-globals().update(loadpaths.loadpaths())  # paths
-globals().update(loadpaths.loadvalues())  # values
-
-from osgeo import gdal, osr
-from rasterio.warp import transform_bounds   
-import rasterio
-
-# --------------------------------------------------------------------
-# USER PARAMETERS
-# --------------------------------------------------------------------
+globals().update(loadpaths.loadpaths())
+globals().update(loadpaths.loadvalues())
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--year", type=int, required=True)
-args = parser.parse_args()
-YEAR = args.year
+YEAR = parser.parse_args().year
 
-clms_folder = 'CLMS_HRLVLCC_CTY_R10m'
-input_folder = os.path.join(base_data, clms_folder, 'S' + str(YEAR))
-vrt_path = os.path.join(base_data, clms_folder, f"CLMS_HRLVLCC_CTY_S{YEAR}_R10m_mosaic.vrt")
-vrt_clipped_path = os.path.join(base_data, clms_folder, f"CLMS_HRLVLCC_CTY_S{YEAR}_R10m_mosaic_clipped.vrt")
-output_tif = os.path.join(base_data, clms_folder, f"CLMS_HRLVLCC_CTY_S{YEAR}_R10m_mosaic_cog.tif")
+clms_folder  = os.path.join(base_data, 'CLMS_HRLVLCC_CTY_R10m')
+input_folder = os.path.join(clms_folder, f'S{YEAR}')
+vrt_path     = os.path.join(clms_folder, f'CLMS_HRLVLCC_CTY_S{YEAR}_R10m_mosaic.vrt')
+vrt_clipped  = os.path.join(clms_folder, f'CLMS_HRLVLCC_CTY_S{YEAR}_R10m_mosaic_clipped.vrt')
+output_tif   = os.path.join(clms_folder, f'CLMS_HRLVLCC_CTY_S{YEAR}_R10m_mosaic_cog.tif')
 
-# Required bounding box (lon_min, lat_min, lon_max, lat_max) in EPSG:4326
-
-bbox = BBOX_4326_EUR
-
-# --------------------------------------------------------------------
-# GDAL PARALLEL + MEMORY SETTINGS
-# --------------------------------------------------------------------
 gdal.SetConfigOption("GDAL_NUM_THREADS", "ALL_CPUS")
-gdal.SetConfigOption("GDAL_CACHEMAX", "2048")  # 2GB
-gdal.SetConfigOption("VSI_CACHE", "TRUE")
-gdal.SetConfigOption("VSI_CACHE_SIZE", str(1024 * 1024 * 256))  # 256MB
+gdal.SetConfigOption("GDAL_CACHEMAX", "2048")
 
-# --------------------------------------------------------------------
-# 1. Correct projection
-# --------------------------------------------------------------------
-import re
 
-def fix_crs_to_3035(tif_path, output_folder, target_epsg=3035):
+def fix_crs_to_3035(tif_path, target_epsg=3035):
+    """Tiles encode their EPSG in the file name (..._<EPSG>_V01_R00.tif). Warp any non-3035 tile to 3035."""
     fname = os.path.basename(tif_path)
-
     m = re.search(r'_(\d{5})_V01_R00\.tif$', fname)
     if not m:
-    
         return None
-
     source_epsg = int(m.group(1).lstrip("0"))
-
-    # Already correct
     if source_epsg == target_epsg:
         return tif_path
 
-    os.makedirs(output_folder, exist_ok=True)
-
-    # Rename output to declare 3035
-    new_fname = re.sub(r'_\d{5}_V01_R00\.tif$', '_03035_V01_R00.tif', fname)
-    corrected_path = os.path.join(output_folder, new_fname)
-
-    warp_opts = gdal.WarpOptions(
-        srcSRS=f"EPSG:{source_epsg}",
-        dstSRS=f"EPSG:{target_epsg}",
-        resampleAlg="near",
-        multithread=True,
-        warpOptions=["NUM_THREADS=ALL_CPUS"],
-        creationOptions=["TILED=YES", "COMPRESS=LZW", "BIGTIFF=YES"]
-    )
-
-    gdal.Warp(corrected_path, tif_path, options=warp_opts)
-
-    # Remove file !3035
-    try:
-        os.remove(tif_path)
-    except Exception as e:
-    
-
-    return corrected_path
-
-#--------------------------------------------------------------------
-# 2. Collect TIFFs + Fix CRS
-# --------------------------------------------------------------------
+    corrected = os.path.join(os.path.dirname(tif_path),
+                             re.sub(r'_\d{5}_V01_R00\.tif$', '_03035_V01_R00.tif', fname))
+    gdal.Warp(corrected, tif_path, options=gdal.WarpOptions(
+        srcSRS=f"EPSG:{source_epsg}", dstSRS=f"EPSG:{target_epsg}", resampleAlg="near",
+        multithread=True, warpOptions=["NUM_THREADS=ALL_CPUS"],
+        creationOptions=["TILED=YES", "COMPRESS=LZW", "BIGTIFF=YES"]))
+    os.remove(tif_path)
+    return corrected
 
 
+# 1. Collect tiles, all in EPSG:3035
 tif_list = []
 for f in os.listdir(input_folder):
-    if not f.lower().endswith(".tif"):
-        continue
+    if f.lower().endswith(".tif"):
+        corrected = fix_crs_to_3035(os.path.join(input_folder, f))
+        if corrected and "_03035_" in os.path.basename(corrected):
+            tif_list.append(corrected)
+print(f"Using {len(tif_list)} tiles")
 
-    tif_path = os.path.join(input_folder, f)
-    corrected = fix_crs_to_3035(tif_path, input_folder)   
+# 2. VRT mosaic
+gdal.BuildVRT(vrt_path, tif_list,
+              options=gdal.BuildVRTOptions(resolution="highest", resampleAlg="nearest"))
 
-    if corrected and "_03035_" in os.path.basename(corrected):
-        tif_list.append(corrected)
+# 3. Clip to the European bounding box (given in EPSG:4326)
+bbox_3035 = transform_bounds("EPSG:4326", "EPSG:3035", *BBOX_4326_EUR)
+gdal.Warp(vrt_clipped, vrt_path, options=gdal.WarpOptions(
+    format="VRT", outputBounds=bbox_3035, dstSRS="EPSG:3035", resampleAlg="near",
+    multithread=True, warpOptions=["NUM_THREADS=ALL_CPUS"]))
 
-
-# --------------------------------------------------------------------
-# 3. Build VRT Mosaic (EPSG:3035)
-# --------------------------------------------------------------------
-
-gdal.BuildVRT(
-    vrt_path,
-    tif_list,
-    options=gdal.BuildVRTOptions(
-        resolution="highest",
-        resampleAlg="nearest"
-    )
-)
-
-
-# --------------------------------------------------------------------
-# 4. Clip VRT (FIXED: clip in EPSG:3035)
-# --------------------------------------------------------------------
-
-### convert bbox 4326 → 3035
-bbox_3035 = transform_bounds("EPSG:4326", "EPSG:3035", *bbox)
-
-
-### warp using 3035 bbox 
-# The following seems to fail, so we'll use the CLI version below..
-warp_options = gdal.WarpOptions(
-    format="VRT",
-    outputBounds=bbox_3035,
-    dstSRS="EPSG:3035",  
-    resampleAlg="near",
-    multithread=True,
-    warpOptions=["NUM_THREADS=ALL_CPUS"]
-)
-gdal.Warp(
-    destNameOrDestDS=vrt_clipped_path,
-    srcDSOrSrcDSTab=vrt_path,
-    options=warp_options
-)
-
-
-# --------------------------------------------------------------------
-# 5. Export Final COG (no TILING_SCHEME)
-# --------------------------------------------------------------------
-
-translate_options = gdal.TranslateOptions(
+# 4. Write the COG
+gdal.Translate(output_tif, vrt_clipped, options=gdal.TranslateOptions(
     format="COG",
-    creationOptions=[
-        "BIGTIFF=YES", 
-        "COMPRESS=LZW",
-        "BLOCKSIZE=512",
-        "OVERVIEWS=IGNORE_EXISTING",
-        "OVERVIEW_RESAMPLING=NEAREST",
-        "NUM_THREADS=ALL_CPUS"
-    ]
-)
-
-gdal.Translate(
-    destName=output_tif,
-    srcDS=vrt_clipped_path,
-    options=translate_options
-)
-
+    creationOptions=["BIGTIFF=YES", "COMPRESS=LZW", "BLOCKSIZE=512",
+                     "OVERVIEWS=IGNORE_EXISTING", "OVERVIEW_RESAMPLING=NEAREST",
+                     "NUM_THREADS=ALL_CPUS"]))
+print("Written:", output_tif)
