@@ -9,32 +9,32 @@ PRR requires:
 - Which must also pass [PRR Collections Specifications](https://eoresults.esa.int/prr_collection_specifications.html)
 - And is validated by https://eoresults.esa.int/prr_collection_editor.html
 
-For this pilot, the output dataset is small enough to be held locally,
-so that we can build the STAC in a neighbouring directory.
+This pilot has the largest output experimental dataset.
+Additionally, the tiffs provided by the pilot team are not cloud optimized geotiffs.
+Here we assume that you have a directory structure like this:
 
 ```bash
-$ tree
-.
-├── STAC
-│   ├── catalog.json
-│   └── <collection-1>
-│       ├── collection.json
-│       ├── thumbnail.png
-│       └── items/
-│           ├── <item-1>.json
-│           └── ...
+$ tree /mnt/d/P3
+/mnt/d/P3
+├── D2.5_Output_Experimental_Dataset-V2.1-P3_data
+│   └── RUSLE_2023_tile_<id>.tif  # originals, as delivered by the pilot team (in sharepoint!)
 ├── data
-│   └── <output experimental dataset as provided by the project team>
-├── descriptions
-│   ├── <collection-1>.md
-│   └── ...
-├── thumbnails
-│   ├── <collection-1>.png
-│   └── ...
-├── environment.yml
-├── readme.md
-└── stac-ify.py
+│   └── RUSLE_2023_tile_<id>.tif  # COGs written by cog-ify.sh
+└── STAC
+    ├── catalog.json
+    └── soil-erosion
+        ├── collection.json
+        ├── thumbnail.png
+        └── items/
+            ├── RUSLE_2023_tile_<id>.json
+            └── ...
 ```
+
+1. Create the directory structure above
+2. Create and activate the conda environment
+3. run `cog-ify.sh` to create the COGs
+4. run `stac-ify.py` to create the STAC catalogue
+5. push data/ and STAC/ to the S3 bucket
 
 # create conda environment
 
