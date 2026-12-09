@@ -107,7 +107,7 @@ def _tiles_from_pattern(directory: Path, pattern: re.Pattern[str]) -> list[Tile]
                 f"Unexpected file name {path.name}, expected {pattern.pattern}",
                 file=sys.stderr,
             )
-            raise SystemExit(1)
+            continue
         tiles.append(
             Tile(
                 path=path,
@@ -123,23 +123,30 @@ def copy_collection_thumbnail(collection_id: str) -> None:
     src = THUMBNAILS_DIR / f"{collection_id}.png"
     out_path = STAC_DIR / collection_id / THUMBNAIL_NAME
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, out_path)
+    shutil.copyfile(src, out_path)
 
 
-def check_cog(path: Path) -> None:
+def check_cog(path: Path, verbose: bool = True) -> bool:
+    """
+    Returns:
+        True if the file is a valid COG, False otherwise.
+    """
     is_valid, errors, warnings = cog_validate(path, quiet=True)
-    if not is_valid:
-        print(f"NOT A VALID COG: {path}")
-    for error in errors:
-        print(f"> ERROR: {error}")
-    for warning in warnings:
-        print(f"> WARNING: {warning}")
+    if verbose:
+        if not is_valid:
+            print(f"NOT A VALID COG: {path}")
+        for error in errors:
+            print(f"> ERROR: {error}")
+        for warning in warnings:
+            print(f"> WARNING: {warning}")
+    return is_valid
 
 
 def build_item(
     tile: Tile,
     band_names: list[str],
 ) -> pystac.Item:
+    is_cog = check_cog(tile.path)
     relative = quote(tile.path.relative_to(DATA_DIR).as_posix(), safe="/")
     asset_href = f"../../../data/{relative}"
     start = datetime.datetime(tile.year, 1, 1, tzinfo=datetime.timezone.utc)
@@ -169,6 +176,10 @@ def build_item(
     item.common_metadata.end_datetime = end
 
     (asset,) = item.assets.values()
+
+    if is_cog and asset.media_type == pystac.MediaType.GEOTIFF:
+        asset.media_type = pystac.MediaType.COG
+
     bands = asset.extra_fields["bands"]
     if len(bands) != len(band_names):
         raise ValueError(
@@ -273,7 +284,6 @@ def build_collection(
 
     for tile in tiles:
         print(f"processing {tile.path}")
-        check_cog(tile.path)
         item = build_item(tile, band_names=band_names)
         collection.add_item(item)
 
