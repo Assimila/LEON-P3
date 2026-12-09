@@ -60,8 +60,8 @@ conda env update -f environment.yml
 in Creodias WAW3-2 region
 
 ```bash
-s3cmd -c s3cfg.txt put -r ./data s3://LEON-P3/
-s3cmd -c s3cfg.txt put -r ./STAC s3://LEON-P3/
+s3cmd -c s3cfg.txt put -r /mnt/d/P3/data s3://LEON-P3/
+s3cmd -c s3cfg.txt put -r /mnt/d/P3/STAC s3://LEON-P3/
 ```
 
 ## Check STAC browser
