@@ -211,7 +211,6 @@ def build_collection(
     osc_variables: list[str],
     cf_parameter: list[utils.cf_ext.CFObject],
     tiles: list[Tile],
-    deferred: utils.defer_assignment.DeferAssignment,
 ) -> pystac.Collection:
     collection = pystac.Collection(
         id=collection_id,
@@ -240,7 +239,7 @@ def build_collection(
 
     # REQUIRED A list of extension identifiers the Collection implements.
     # Must contain the following extensions: OSC, Scientific, Processing, Themes, CF
-    collection.stac_extensions.append(utils.osc_ext.SCHEMA_URI)
+    collection.stac_extensions.append(utils.osc_ext.SCHEMA_URI_V1_0_1)
     collection.stac_extensions.append(utils.scientific_ext.SCHEMA_URI)
     collection.stac_extensions.append(utils.processing_ext.SCHEMA_URI)
     collection.stac_extensions.append(utils.themes_ext.SCHEMA_URI)
@@ -250,14 +249,12 @@ def build_collection(
     collection.extra_fields["osc:type"] = "product"  # I guess "product", not "project"
     collection.extra_fields["osc:status"] = "completed"
     collection.extra_fields["osc:project"] = OSC_PROJECT
-    deferred(
-        collection.extra_fields, "osc:project_description", OSC_PROJECT_DESCRIPTION
-    )
-    deferred(collection.extra_fields, "osc:project_website", OSC_PROJECT_WEBSITE)
-    deferred(collection.extra_fields, "osc:initiative", OSC_INITIATIVE)
-    deferred(collection.extra_fields, "osc:contract-number", OSC_CONTRACT_NUMBER)
+    collection.extra_fields["osc:project_description"] = OSC_PROJECT_DESCRIPTION
+    collection.extra_fields["osc:project_website"] = OSC_PROJECT_WEBSITE
+    collection.extra_fields["osc:initiative"] = OSC_INITIATIVE
+    collection.extra_fields["osc:contract-number"] = OSC_CONTRACT_NUMBER
     collection.extra_fields["osc:variables"] = osc_variables
-    deferred(collection.extra_fields, "osc:missions", OSC_MISSIONS)
+    collection.extra_fields["osc:missions"] = OSC_MISSIONS
 
     # Scientific extension
     collection.extra_fields["sci:publications"] = SCIENTIFIC_PUBLICATIONS
@@ -307,6 +304,23 @@ def stac_item_href(item: pystac.Item, parent_dir: str) -> str:
     return os.path.join(parent_dir, "items", f"{item.id}.json")
 
 
+def write_prr_collection(collection: pystac.Collection) -> None:
+    """Downgrade the OSC extension from v1.0.1 to v1.0.0.
+
+    Then write `collection.PRR.json` alongside `collection.json`.
+    Does not mutate the collection passed in.
+    """
+    self_href = collection.get_self_href()
+    if self_href is None:
+        raise ValueError(f"{collection.id} has no self href")
+    prr = collection.clone()
+    utils.osc_ext.downgrade_osc_schema(prr)
+    prr.save_object(
+        include_self_link=False,
+        dest_href=str(Path(self_href).with_name("collection.PRR.json")),
+    )
+
+
 def main() -> None:
     # clean up everything in STAC_DIR
     for path in STAC_DIR.glob("*"):
@@ -316,10 +330,6 @@ def main() -> None:
             path.unlink()
 
     STAC_DIR.mkdir(parents=True, exist_ok=True)
-
-    # PRR Collections Specifications requires OSC extension v1.0.0
-    # but also requires some "osc:" fields that are forbidden by the extension schema!
-    deferred = utils.defer_assignment.DeferAssignment()
 
     # root catalogue
     root = pystac.Catalog(
@@ -336,7 +346,6 @@ def main() -> None:
         osc_variables=["Soil erosion"],
         cf_parameter=SOIL_EROSION_CF,
         tiles=_tiles_from_pattern(DATA_DIR, RUSLE_RE),
-        deferred=deferred,
     )
     root.add_child(soil_erosion)
 
@@ -344,8 +353,13 @@ def main() -> None:
         str(STAC_DIR), strategy=CustomLayoutStrategy(item_func=stac_item_href)
     )
     root.validate_all()
-    deferred.apply()
     root.save()
+
+    # Write a copy of each Collection that cites the OSC v1.0.0 schema.
+    # That copy fails its own schema, which is what the PRR specification requires.
+    for child in root.get_children():
+        if isinstance(child, pystac.Collection):
+            write_prr_collection(child)
 
 
 if __name__ == "__main__":
